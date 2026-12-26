@@ -1,0 +1,377 @@
+import os
+import psycopg
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+import uuid
+import jwt
+
+# Load variables from .env BEFORE importing auth or gemini_rag, because those files
+# immediately read os.environ["JWT_SECRET_KEY"] and os.environ["DATABASE_URL"].
+load_dotenv()
+
+from auth import (
+    create_access_token,
+    get_current_user_id,
+    hash_password,
+    verify_password,
+)
+
+from gemini_rag import answer_question_from_db
+
+from pathlib import Path
+from fastapi import File, UploadFile
+from urllib.parse import urlparse
+from ingest import (
+    extract_text_from_csv,
+    extract_text_from_image,
+    extract_text_from_pdf,
+    extract_text_from_url,
+    save_document_and_chunks,
+)
+
+
+DATABASE_URL = os.environ["DATABASE_URL"]
+
+app = FastAPI()
+
+# CORS middleware: tells the browser it's safe for your React app (port 5173)
+# to make requests to this FastAPI backend (port 8000).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# Pydantic models: define the exact JSON shape FastAPI expects in request bodies.
+# If a client sends missing fields or the wrong type, FastAPI automatically returns 422.
+class AuthRequest(BaseModel):
+    username: str
+    password: str
+
+
+class QuestionRequest(BaseModel):
+    question: str
+
+class UrlUploadRequest(BaseModel):
+    url: str
+
+
+@app.post("/signup", status_code=status.HTTP_201_CREATED)
+def signup(body: AuthRequest) -> dict[str, str]:
+    # Strip accidental leading/trailing spaces from the username
+    username = body.username.strip()
+
+    # Basic input validation before touching the database
+    if len(username) < 3 or len(body.password) < 6:
+        raise HTTPException(
+            status_code=400,
+            detail="Username must be at least 3 chars and password at least 6 chars.",
+        )
+
+    # Convert the raw password into an Argon2 hash (never save body.password directly)
+    hashed = hash_password(body.password)
+
+    try:
+        # "with" opens a DB connection and closes it automatically when this block exits
+        with psycopg.connect(DATABASE_URL) as conn:
+            # %s placeholders safely parameterize values (prevents SQL injection)
+            row = conn.execute(
+                """
+                INSERT INTO users (username, password_hash)
+                VALUES (%s, %s)
+                RETURNING id
+                """,
+                (username, hashed),
+            ).fetchone()
+            conn.commit()  # Save the new row permanently in PostgreSQL
+    except psycopg.errors.UniqueViolation:
+        # PostgreSQL raises UniqueViolation because username has a UNIQUE constraint
+        raise HTTPException(
+            status_code=409,  # HTTP 409 Conflict
+            detail="That username is already taken.",
+        )
+
+    user_id = row[0]
+    # Log the user in right away by issuing a JWT so they don't have to sign in twice
+    token = create_access_token(user_id=user_id, username=username)
+    return {"access_token": token, "token_type": "bearer", "username": username}
+
+
+@app.post("/login")
+def login(body: AuthRequest) -> dict[str, str]:
+    username = body.username.strip()
+
+    with psycopg.connect(DATABASE_URL) as conn:
+        row = conn.execute(
+            "SELECT id, password_hash FROM users WHERE username = %s",
+            (username,),
+        ).fetchone()
+
+    # Return the same generic error whether the username doesn't exist OR the password
+    # is wrong, so attackers can't guess which usernames are registered.
+    if not row or not verify_password(body.password, row[1]):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password.",
+        )
+
+    user_id = row[0]
+    token = create_access_token(user_id=user_id, username=username)
+    return {"access_token": token, "token_type": "bearer", "username": username}
+
+
+@app.post("/guest", status_code=status.HTTP_201_CREATED)
+def create_guest() -> dict[str, str]:
+    """Create a temporary guest user row and return a JWT for it."""
+    guest_username = f"guest_{uuid.uuid4().hex[:12]}"
+    # Guests never log in with a password, so store a random unusable hash
+    random_hash = hash_password(uuid.uuid4().hex)
+
+    with psycopg.connect(DATABASE_URL) as conn:
+        row = conn.execute(
+            """
+            INSERT INTO users (username, password_hash)
+            VALUES (%s, %s)
+            RETURNING id
+            """,
+            (guest_username, random_hash),
+        ).fetchone()
+        conn.commit()
+
+    user_id = row[0]
+    token = create_access_token(user_id=user_id, username=guest_username)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "username": guest_username,
+        "is_guest": "true",
+    }
+
+
+@app.post("/guest/cleanup")
+def cleanup_guest(body: dict[str, str]) -> dict[str, str]:
+    """
+    Delete a guest user and all of their cascaded documents/chunks.
+    Uses POST with the token in the JSON body so navigator.sendBeacon() can call it.
+    """
+    token = body.get("token", "")
+    try:
+        payload = jwt.decode(
+            token, os.environ["JWT_SECRET_KEY"], algorithms=["HS256"]
+        )
+        user_id = int(payload["sub"])
+        username = payload.get("username", "")
+    except (jwt.InvalidTokenError, KeyError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    # Safety check: only ever allow deleting temporary guest accounts here
+    if not username.startswith("guest_"):
+        raise HTTPException(status_code=403, detail="Not a guest account")
+
+    with psycopg.connect(DATABASE_URL) as conn:
+        conn.execute("DELETE FROM users WHERE id = %s", (user_id,))
+        conn.commit()
+
+    return {"status": "deleted"}
+
+@app.post("/ask")
+def ask(
+    body: QuestionRequest,
+    # Depends(...) runs get_current_user_id() BEFORE this function executes.
+    # It rejects bad/missing tokens automatically and injects the verified user_id here.
+    user_id: int = Depends(get_current_user_id),
+) -> dict[str, str]:
+    # Only search chunks belonging to THIS user_id inside PostgreSQL
+    answer = answer_question_from_db(body.question, user_id=user_id)
+    return {"answer": answer.strip()}
+
+IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+ALLOWED_EXTENSIONS = {".txt", ".md", ".pdf", ".csv", *IMAGE_MIME_TYPES.keys()}
+
+
+@app.post("/upload", status_code=status.HTTP_201_CREATED)
+async def upload_file(file: UploadFile = File(...), user_id: int = Depends(get_current_user_id)) -> dict:
+    """Receive a .txt, .md, .pdf, or .csv file, extract text, and store chunks in Postgres."""
+    filename = file.filename or "untitled.txt"
+    extension = Path(filename).suffix.lower()
+
+    if extension not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type '{extension}'. Supported: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
+        )
+
+    raw_bytes = await file.read()
+
+    # Route the raw bytes to the right extractor based on the file extension
+    try:
+        if extension == ".pdf":
+            text = extract_text_from_pdf(raw_bytes)
+        elif extension == ".csv":
+            text = extract_text_from_csv(raw_bytes)
+        elif extension in IMAGE_MIME_TYPES:
+            text = extract_text_from_image(raw_bytes, IMAGE_MIME_TYPES[extension])
+        else:
+            # .txt and .md are already plain text
+            text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not read file as UTF-8 text.",
+        )
+    except Exception as err:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Failed to parse {extension} file: {err}",
+        )
+
+    source_type = extension.lstrip(".")
+
+    try:
+        result = save_document_and_chunks(
+            user_id=user_id,
+            title=filename,
+            source_type=source_type,
+            text=text,
+            file_size_bytes=len(raw_bytes)
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+
+    return result
+
+
+
+
+@app.post("/upload-url", status_code=status.HTTP_201_CREATED)
+def upload_url(
+    body: UrlUploadRequest,
+    user_id: int = Depends(get_current_user_id),
+) -> dict:
+    """Fetch a public webpage, extract its readable text, and save chunks to Postgres."""
+    url = body.url.strip()
+    parsed = urlparse(url)
+
+    # Basic validation: allow only http:// or https:// URLs
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a valid URL starting with http:// or https://",
+        )
+
+    try:
+        page_title, text = extract_text_from_url(url)
+    except Exception as err:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not fetch webpage: {err}",
+        )
+
+    try:
+        result = save_document_and_chunks(
+            user_id=user_id,
+            title=page_title,
+            source_type="url",
+            text=text,
+            file_size_bytes=len(text.encode("utf-8")),
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+
+    return result
+
+@app.get("/documents")
+def list_documents(
+    user_id: int = Depends(get_current_user_id),
+) -> list[dict]:
+    """Return all documents belonging to the logged-in user."""
+    with psycopg.connect(DATABASE_URL) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, title, source_type, file_size_bytes
+            FROM documents
+            WHERE user_id = %s
+            ORDER BY id DESC
+            """,
+            (user_id,),
+        ).fetchall()
+
+    return [
+        {
+            "id": row[0],
+            "title": row[1],
+            "source_type": row[2],
+            "file_size_bytes": row[3],
+        }
+        for row in rows
+    ]
+
+@app.get("/documents/{doc_id}")
+def get_document(doc_id: int, user_id: int = Depends(get_current_user_id)) -> dict:
+    """Return a single document's metadata and its stored text chunks for viewing."""
+    with psycopg.connect(DATABASE_URL) as conn:
+        # Always check BOTH id AND user_id so one user can never peek at another user's file.
+        doc = conn.execute(
+            """
+            SELECT id, title, source_type
+            FROM documents
+            WHERE id = %s AND user_id = %s
+            """,
+            (doc_id, user_id),
+        ).fetchone()
+
+        if not doc:
+            raise HTTPException(status_code=404, detail="Document not found.")
+
+        # Ordering by c.id keeps the chunks in the original document order.
+        chunk_rows = conn.execute(
+            """
+            SELECT content
+            FROM chunks
+            WHERE document_id = %s AND user_id = %s
+            ORDER BY id ASC
+            """,
+            (doc_id, user_id),
+        ).fetchall()
+
+    return {
+        "id": doc[0],
+        "title": doc[1],
+        "source_type": doc[2],
+        "content": "\n\n---\n\n".join(row[0] for row in chunk_rows),
+    }
+
+
+@app.delete("/documents/{doc_id}")
+def delete_document(doc_id: int, user_id: int = Depends(get_current_user_id)) -> dict[str, str]:
+    """Delete a user's document and automatically cascade-delete all of its chunks."""
+    with psycopg.connect(DATABASE_URL) as conn:
+        # RETURNING id tells us whether a matching row actually existed and belonged to this user.
+        deleted = conn.execute(
+            """
+            DELETE FROM documents
+            WHERE id = %s AND user_id = %s
+            RETURNING id
+            """,
+            (doc_id, user_id),
+        ).fetchone()
+        conn.commit()
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    return {"status": "deleted"}

@@ -1,0 +1,695 @@
+import { useState, useEffect, useRef } from "react";
+import "./App.css";
+
+const API_URL = "http://127.0.0.1:8000";
+
+function formatFileSize(bytes) {
+  if (bytes == null) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function App() {
+  // --- Auth state ---
+  const [token, setToken] = useState(() => localStorage.getItem("token") || "");
+  const [username, setUsername] = useState(
+    () => localStorage.getItem("username") || ""
+  );
+  const [isGuest, setIsGuest] = useState(false);
+
+  // --- Login / Signup form state ---
+  const [authMode, setAuthMode] = useState("login");
+  const [formUsername, setFormUsername] = useState("");
+  const [formPassword, setFormPassword] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
+
+  // --- Sidebar tab state ("chat" or "documents") ---
+  const [activeTab, setActiveTab] = useState("chat");
+
+  // --- Chat state ---
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  // --- Documents & upload state ---
+  const [documents, setDocuments] = useState([]);
+  const [docsLoading, setDocsLoading] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState("");
+  const [uploadError, setUploadError] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
+  const [urlInput, setUrlInput] = useState("");
+
+  // --- Modals state ---
+  // Holds the document currently open in the viewer modal (null = modal closed)
+  const [viewingDoc, setViewingDoc] = useState(null);
+  const [viewLoading, setViewLoading] = useState(false);
+  // Holds the document awaiting delete confirmation (null = modal closed)
+  const [docToDelete, setDocToDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Ref to the hidden <input type="file"> so clicking the drop zone opens the OS file picker
+  const fileInputRef = useRef(null);
+
+  // --- Guest cleanup effect ---
+  useEffect(() => {
+    if (!isGuest || !token) return;
+
+    function sendCleanupBeacon() {
+      const payload = new Blob([JSON.stringify({ token })], {
+        type: "application/json",
+      });
+      navigator.sendBeacon(`${API_URL}/guest/cleanup`, payload);
+    }
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === "hidden") {
+        sendCleanupBeacon();
+      }
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pagehide", sendCleanupBeacon);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pagehide", sendCleanupBeacon);
+    };
+  }, [isGuest, token]);
+
+  // --- Load the user's documents whenever they log in or switch to the Documents tab ---
+  useEffect(() => {
+    if (token && activeTab === "documents") {
+      fetchDocuments();
+    }
+  }, [token, activeTab]);
+
+  // Helper to fetch GET /documents and update the list
+  async function fetchDocuments() {
+    setDocsLoading(true);
+    setUploadError("");
+    try {
+      const response = await fetch(`${API_URL}/documents`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (response.status === 401) {
+        handleLogout();
+        setAuthError("Your session expired. Please log in again.");
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error("Could not load documents.");
+      }
+
+      const data = await response.json();
+      setDocuments(data);
+    } catch (err) {
+      setUploadError(err.message);
+    } finally {
+      setDocsLoading(false);
+    }
+  }
+
+  // --- Auth handlers ---
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    setAuthError("");
+    setAuthLoading(true);
+
+    try {
+      const response = await fetch(`${API_URL}/${authMode}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: formUsername,
+          password: formPassword,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || "Authentication failed.");
+      }
+
+      localStorage.setItem("token", data.access_token);
+      localStorage.setItem("username", data.username);
+      setToken(data.access_token);
+      setUsername(data.username);
+      setIsGuest(false);
+      setFormUsername("");
+      setFormPassword("");
+      setActiveTab("chat");
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleGuestLogin() {
+    setAuthError("");
+    setAuthLoading(true);
+
+    try {
+      const response = await fetch(`${API_URL}/guest`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || "Could not start guest session.");
+      }
+
+      setToken(data.access_token);
+      setUsername("Guest");
+      setIsGuest(true);
+      setActiveTab("chat");
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleLogout() {
+    if (isGuest && token) {
+      await fetch(`${API_URL}/guest/cleanup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      }).catch(() => {});
+    }
+
+    localStorage.removeItem("token");
+    localStorage.removeItem("username");
+    setToken("");
+    setUsername("");
+    setIsGuest(false);
+    setQuestion("");
+    setAnswer("");
+    setError("");
+    setDocuments([]);
+    setUploadMessage("");
+    setUploadError("");
+    setViewingDoc(null);
+    setDocToDelete(null);
+  }
+
+  // --- Chat handler ---
+  async function handleAskSubmit(e) {
+    e.preventDefault();
+    if (!question.trim()) return;
+
+    setLoading(true);
+    setError("");
+    setAnswer("");
+
+    try {
+      const response = await fetch(`${API_URL}/ask`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ question }),
+      });
+
+      if (response.status === 401) {
+        handleLogout();
+        setAuthError("Your session expired. Please log in again.");
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error(`Server error: ${response.status}`);
+      }
+
+      const data = await response.json();
+      setAnswer(data.answer);
+    } catch (err) {
+      setError("Could not reach the backend. Make sure FastAPI is running.");
+      console.error(err);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // --- Upload handlers (shared by both click-to-browse and drag-and-drop) ---
+  async function uploadFile(file) {
+    if (!file) return;
+
+    setUploading(true);
+    setUploadError("");
+    setUploadMessage("");
+
+    // Package the binary file in FormData under the field name "file"
+    // (must match the `file: UploadFile = File(...)` parameter in api.py)
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const response = await fetch(`${API_URL}/upload`, {
+        method: "POST",
+        // Do NOT set Content-Type here — the browser sets multipart boundary automatically
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        body: formData,
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || "Upload failed.");
+      }
+
+      setUploadMessage(
+      `Uploaded "${data.title}" (${formatFileSize(data.file_size_bytes)}).`
+      );
+      // Refresh the list below the upload box so the new file appears right away
+      await fetchDocuments();
+    } catch (err) {
+      setUploadError(err.message);
+    } finally {
+      setUploading(false);
+      // Reset the hidden file input so uploading the same file again still triggers onChange
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  }
+
+  function handleFileChange(e) {
+    const file = e.target.files?.[0];
+    uploadFile(file);
+  }
+
+  function handleDragOver(e) {
+    e.preventDefault(); // Stops the browser from opening the file in the tab
+    setIsDragging(true);
+  }
+
+  function handleDragLeave(e) {
+    e.preventDefault();
+    setIsDragging(false);
+  }
+
+  function handleDrop(e) {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    uploadFile(file);
+  }
+
+  // --- Website URL upload handler ---
+  async function handleUrlSubmit(e) {
+    e.preventDefault();
+    const trimmed = urlInput.trim();
+    if (!trimmed) return;
+
+    setUploading(true);
+    setUploadError("");
+    setUploadMessage("");
+
+    try {
+      const response = await fetch(`${API_URL}/upload-url`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ url: trimmed }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || "Could not add webpage.");
+      }
+
+      setUploadMessage(
+        `Added "${data.title}" (${formatFileSize(data.file_size_bytes)}).`
+      );
+      setUrlInput("");
+      await fetchDocuments();
+    } catch (err) {
+      setUploadError(err.message);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  // --- View document modal handler ---
+  async function handleViewDocument(docId) {
+    setViewLoading(true);
+    setUploadError("");
+    try {
+      const response = await fetch(`${API_URL}/documents/${docId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || "Could not load document.");
+      }
+
+      setViewingDoc(data);
+    } catch (err) {
+      setUploadError(err.message);
+    } finally {
+      setViewLoading(false);
+    }
+  }
+
+  // --- Delete confirmation handler (runs only after user clicks "Yes, Delete") ---
+  async function confirmDeleteDocument() {
+    if (!docToDelete) return;
+
+    setDeleting(true);
+    setUploadError("");
+    try {
+      const response = await fetch(`${API_URL}/documents/${docToDelete.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "Could not delete document.");
+      }
+
+      // Remove the deleted document from React state right away
+      setDocuments((prev) => prev.filter((d) => d.id !== docToDelete.id));
+      setUploadMessage(`Deleted "${docToDelete.title}".`);
+      setDocToDelete(null); // Close the confirmation modal
+    } catch (err) {
+      setUploadError(err.message);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  // --- View 1: Logged-out screen ---
+  if (!token) {
+    return (
+      <div className="container">
+        <h1 className="auth-title">RAG Q&amp;A Assistant</h1>
+
+        <div className="auth-card">
+          <div className="auth-tabs">
+            <button
+              type="button"
+              className={authMode === "login" ? "active" : ""}
+              onClick={() => {
+                setAuthMode("login");
+                setAuthError("");
+              }}
+            >
+              Log In
+            </button>
+            <button
+              type="button"
+              className={authMode === "signup" ? "active" : ""}
+              onClick={() => {
+                setAuthMode("signup");
+                setAuthError("");
+              }}
+            >
+              Sign Up
+            </button>
+          </div>
+
+          <form onSubmit={handleAuthSubmit} className="auth-form">
+            <input
+              type="text"
+              value={formUsername}
+              onChange={(e) => setFormUsername(e.target.value)}
+              placeholder="Username (min 3 chars)"
+              disabled={authLoading}
+              required
+            />
+            <input
+              type="password"
+              value={formPassword}
+              onChange={(e) => setFormPassword(e.target.value)}
+              placeholder="Password (min 6 chars)"
+              disabled={authLoading}
+              required
+            />
+            <button type="submit" disabled={authLoading}>
+              {authLoading
+                ? "Please wait..."
+                : authMode === "login"
+                ? "Log In"
+                : "Create Account"}
+            </button>
+          </form>
+
+          {authError && <p className="error">{authError}</p>}
+
+          <div className="divider">or</div>
+
+          <button
+            type="button"
+            className="guest-btn"
+            onClick={handleGuestLogin}
+            disabled={authLoading}
+          >
+            Continue as Guest
+          </button>
+          <p className="guest-note">
+            Guest uploads and chat history are deleted when you leave.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // --- View 2: Main logged-in app with left sidebar ---
+  return (
+    <div className="app-shell">
+      {/* Left sidebar navigation */}
+      <aside className="sidebar">
+        <div className="sidebar-brand">RAG Assistant</div>
+
+        <nav className="sidebar-nav">
+          <button
+            type="button"
+            className={activeTab === "chat" ? "nav-btn active" : "nav-btn"}
+            onClick={() => setActiveTab("chat")}
+          >
+            Chat
+          </button>
+          <button
+            type="button"
+            className={activeTab === "documents" ? "nav-btn active" : "nav-btn"}
+            onClick={() => setActiveTab("documents")}
+          >
+            Documents
+          </button>
+        </nav>
+
+        <div className="sidebar-footer">
+          <span className="user-badge">
+            {isGuest ? "Guest (temporary)" : username}
+          </span>
+          <button type="button" className="logout-btn" onClick={handleLogout}>
+            {isGuest ? "Exit Guest" : "Log Out"}
+          </button>
+        </div>
+      </aside>
+
+      {/* Right main content area */}
+      <main className="main-content">
+        {activeTab === "chat" ? (
+          <section className="panel">
+            <h1 className="page-title">Ask a Question</h1>
+
+            <form onSubmit={handleAskSubmit} className="ask-form">
+              <input
+                type="text"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder="Ask a question about your docs..."
+                disabled={loading}
+              />
+              <button type="submit" disabled={loading || !question.trim()}>
+                {loading ? "Thinking..." : "Ask"}
+              </button>
+            </form>
+
+            {error && <p className="error">{error}</p>}
+
+            {answer && (
+              <div className="answer-box">
+                <h2>Answer</h2>
+                <p>{answer}</p>
+              </div>
+            )}
+          </section>
+        ) : (
+          <section className="panel">
+            <h1 className="page-title">Your Documents</h1>
+
+            {/* Drag-and-drop upload zone */}
+            <div
+              className={`dropzone ${isDragging ? "dragging" : ""} ${
+                uploading ? "disabled" : ""
+              }`}
+              onClick={() => !uploading && fileInputRef.current?.click()}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+            >
+              {/* Hidden file input triggered when user clicks the dropzone */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".txt, .md, .pdf, .csv, .png, .jpg, .jpeg, .webp"
+                onChange={handleFileChange}
+                hidden
+              />
+              <p className="dropzone-title">
+                {uploading
+                  ? "Uploading and embedding..."
+                  : "Drag & drop a file here, or click to upload"}
+              </p>
+              <p className="dropzone-subtitle">
+                Supported formats: .pdf, .csv, .md, .txt, .png, .jpg, .jpeg, .webp
+              </p>
+            </div>
+            {/* Website URL ingestion form */}
+            <form onSubmit={handleUrlSubmit} className="url-form">
+              <input
+                type="url"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="Or paste a website URL (https://...)"
+                disabled={uploading}
+              />
+              <button type="submit" disabled={uploading || !urlInput.trim()}>
+                {uploading ? "Adding..." : "Add URL"}
+              </button>
+            </form>
+
+            {uploadMessage && <p className="success">{uploadMessage}</p>}
+            {uploadError && <p className="error">{uploadError}</p>}
+
+            {/* Uploaded documents list */}
+            <div className="docs-section">
+              <h2>Uploaded Files</h2>
+
+              {docsLoading ? (
+                <p className="muted-text">Loading documents...</p>
+              ) : documents.length === 0 ? (
+                <p className="muted-text">
+                  No documents uploaded yet. Upload one above to start searching it!
+                </p>
+              ) : (
+                <ul className="doc-list">
+                  {documents.map((doc) => (
+                    <li key={doc.id} className="doc-item">
+                      <div className="doc-info">
+                        <span className="doc-title">{doc.title}</span>
+                        <span className="doc-meta">
+                          {doc.source_type.toUpperCase()}
+                          {doc.file_size_bytes != null && (
+                          <> &middot; {formatFileSize(doc.file_size_bytes)}</>
+                         )}
+                        </span>
+                      </div>
+
+                      <div className="doc-actions">
+                        <button
+                          type="button"
+                          className="view-btn"
+                          onClick={() => handleViewDocument(doc.id)}
+                          disabled={viewLoading}
+                        >
+                          View
+                        </button>
+                        <button
+                          type="button"
+                          className="delete-btn"
+                          // Opens the confirmation modal instead of deleting immediately
+                          onClick={() => setDocToDelete(doc)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Modal 1: View document contents */}
+      {viewingDoc && (
+        <div
+          className="modal-overlay"
+          onClick={() => setViewingDoc(null)} // Clicking dark backdrop closes modal
+        >
+          <div
+            className="modal-box modal-large"
+            onClick={(e) => e.stopPropagation()} // Stops clicks inside box from closing it
+          >
+            <div className="modal-header">
+              <h2>{viewingDoc.title}</h2>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setViewingDoc(null)}
+              >
+                Close
+              </button>
+            </div>
+            <pre className="doc-viewer-content">{viewingDoc.content}</pre>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 2: Delete confirmation ("Are you sure?") */}
+      {docToDelete && (
+        <div
+          className="modal-overlay"
+          onClick={() => !deleting && setDocToDelete(null)}
+        >
+          <div
+            className="modal-box"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2>Delete Document?</h2>
+            <p>
+              Are you sure you want to delete{" "}
+              <strong>{docToDelete.title}</strong>? This will permanently remove
+              the file and all of its indexed data.
+            </p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="cancel-btn"
+                onClick={() => setDocToDelete(null)}
+                disabled={deleting}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="confirm-delete-btn"
+                onClick={confirmDeleteDocument}
+                disabled={deleting}
+              >
+                {deleting ? "Deleting..." : "Yes, Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
