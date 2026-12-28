@@ -122,13 +122,7 @@ def extract_text_from_url(url: str) -> tuple[str, str]:
 
     return title, clean_text
 
-def save_document_and_chunks(
-    user_id: int,
-    title: str,
-    source_type: str,
-    text: str,
-    file_size_bytes: int | None = None,
-) -> dict:
+def save_document_and_chunks(user_id: int, title: str, source_type: str, text: str, file_size_bytes: int | None = None,) -> dict:
     """Chunk text, embed it with Gemini, and save both document and chunks to Postgres."""
     chunks = chunk_text(text)
     if not chunks:

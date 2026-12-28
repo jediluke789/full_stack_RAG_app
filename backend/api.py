@@ -183,12 +183,7 @@ def cleanup_guest(body: dict[str, str]) -> dict[str, str]:
     return {"status": "deleted"}
 
 @app.post("/ask")
-def ask(
-    body: QuestionRequest,
-    # Depends(...) runs get_current_user_id() BEFORE this function executes.
-    # It rejects bad/missing tokens automatically and injects the verified user_id here.
-    user_id: int = Depends(get_current_user_id),
-) -> dict[str, str]:
+def ask(body: QuestionRequest, user_id: int = Depends(get_current_user_id)) -> dict[str, str]:
     # Only search chunks belonging to THIS user_id inside PostgreSQL
     answer = answer_question_from_db(body.question, user_id=user_id)
     return {"answer": answer.strip()}
