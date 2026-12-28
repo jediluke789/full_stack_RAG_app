@@ -33,6 +33,9 @@ def chunk_text(text: str, chunk_size: int = 800, overlap: int = 150) -> list[str
         if piece:
             chunks.append(piece)
 
+        if end >= len(cleaned):
+            break
+
         # Move forward by `step` so the next chunk overlaps the end of this one
         start += step
 
