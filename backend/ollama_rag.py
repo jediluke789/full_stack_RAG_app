@@ -1,3 +1,5 @@
+# Initial model I built that ran OLLAMA locally that I then transformed to use Gemini
+
 import requests
 import numpy as np
 from pathlib import Path
