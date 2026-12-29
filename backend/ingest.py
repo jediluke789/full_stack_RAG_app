@@ -128,7 +128,9 @@ def save_document_and_chunks(user_id: int, title: str, source_type: str, text: s
     if not chunks:
         raise ValueError("No readable text found in the uploaded content.")
 
-    vectors = embed(chunks)
+    #vectors = embed(chunks)
+    chunks_with_title = [f"Document: {title}\n{chunk}" for chunk in chunks]
+    vectors = embed(chunks_with_title)
 
     with psycopg.connect(DATABASE_URL) as conn:
         register_vector(conn)
