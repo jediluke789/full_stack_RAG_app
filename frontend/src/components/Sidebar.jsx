@@ -8,6 +8,8 @@ function Sidebar({
   onDeleteConversation,
   isGuest,
   username,
+  theme,
+  onToggleTheme,
   onLogout,
 }) {
   return (
@@ -77,6 +79,9 @@ function Sidebar({
         <span className="user-badge">
           {isGuest ? "Guest (temporary)" : username}
         </span>
+        <button type="button" className="logout-btn" onClick={onToggleTheme}>
+          {theme === "dark" ? "Light Mode" : "Dark Mode"}
+        </button>
         <button type="button" className="logout-btn" onClick={onLogout}>
           {isGuest ? "Exit Guest" : "Log Out"}
         </button>

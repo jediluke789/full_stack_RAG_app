@@ -8,6 +8,11 @@ import DocumentsPanel from "./components/DocumentsPanel";
 import DocumentModals from "./components/DocumentModals";
 
 function App() {
+  // --- Theme state ---
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem("theme") || "light"
+  );
+
   // --- Auth state ---
   const [token, setToken] = useState(() => localStorage.getItem("token") || "");
   const [username, setUsername] = useState(
@@ -47,6 +52,16 @@ function App() {
   const [viewLoading, setViewLoading] = useState(false);
   const [docToDelete, setDocToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
+
+  // --- Sync theme with <html> and localStorage ---
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("theme", theme);
+  }, [theme]);
+
+  function toggleTheme() {
+    setTheme((prev) => (prev === "light" ? "dark" : "light"));
+  }
 
   // --- Guest cleanup effect ---
   useEffect(() => {
@@ -553,6 +568,8 @@ function App() {
         onDeleteConversation={handleDeleteConversation}
         isGuest={isGuest}
         username={username}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         onLogout={handleLogout}
       />
 
