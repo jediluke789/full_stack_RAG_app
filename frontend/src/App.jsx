@@ -1,13 +1,27 @@
 import { useState, useEffect, useRef } from "react";
 import "./App.css";
 
-const API_URL = "http://127.0.0.1:8000";
+const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
 function formatFileSize(bytes) {
   if (bytes == null) return "";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function getErrorMessage(response, fallback) {
+  if (response.status === 429) {
+    return "Too many requests. Please wait a minute and try again.";
+  }
+  if (response.status === 503) {
+    return "The AI service is temporarily busy. Please try again in a few seconds.";
+  }
+  if (response.status === 413) {
+    return "File too large. Maximum allowed size is 10 MB.";
+  }
+  const data = await response.json().catch(() => ({}));
+  return data.detail || data.error || fallback;
 }
 
 function App() {
@@ -142,13 +156,19 @@ function App() {
       }
 
       if (!response.ok) {
-        throw new Error("Could not load messages.");
+        const message = await getErrorMessage(
+          response,
+          "Could not load messages."
+        );
+        setError(message);
+        return;
       }
 
       const data = await response.json();
       setMessages(data);
     } catch (err) {
-      setError(err.message);
+      setError("Could not reach the backend. Make sure FastAPI is running.");
+      console.error("Load conversation error:", err);
     } finally {
       setMessagesLoading(false);
     }
@@ -198,13 +218,19 @@ function App() {
       }
 
       if (!response.ok) {
-        throw new Error("Could not load documents.");
+        const message = await getErrorMessage(
+          response,
+          "Could not load documents."
+        );
+        setUploadError(message);
+        return;
       }
 
       const data = await response.json();
       setDocuments(data);
     } catch (err) {
-      setUploadError(err.message);
+      setUploadError("Could not reach the backend. Make sure FastAPI is running.");
+      console.error("Fetch documents error:", err);
     } finally {
       setDocsLoading(false);
     }
@@ -226,11 +252,16 @@ function App() {
         }),
       });
 
-      const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.detail || "Authentication failed.");
+        const message = await getErrorMessage(
+          response,
+          "Authentication failed."
+        );
+        setAuthError(message);
+        return;
       }
 
+      const data = await response.json();
       localStorage.setItem("token", data.access_token);
       localStorage.setItem("username", data.username);
       setToken(data.access_token);
@@ -240,7 +271,8 @@ function App() {
       setFormPassword("");
       setActiveTab("chat");
     } catch (err) {
-      setAuthError(err.message);
+      setAuthError("Could not reach the backend. Make sure FastAPI is running.");
+      console.error("Auth error:", err);
     } finally {
       setAuthLoading(false);
     }
@@ -252,17 +284,23 @@ function App() {
 
     try {
       const response = await fetch(`${API_URL}/guest`, { method: "POST" });
-      const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.detail || "Could not start guest session.");
+        const message = await getErrorMessage(
+          response,
+          "Could not start guest session."
+        );
+        setAuthError(message);
+        return;
       }
 
+      const data = await response.json();
       setToken(data.access_token);
       setUsername("Guest");
       setIsGuest(true);
       setActiveTab("chat");
     } catch (err) {
-      setAuthError(err.message);
+      setAuthError("Could not reach the backend. Make sure FastAPI is running.");
+      console.error("Guest login error:", err);
     } finally {
       setAuthLoading(false);
     }
@@ -327,7 +365,12 @@ function App() {
       }
 
       if (!response.ok) {
-        throw new Error(`Server error: ${response.status}`);
+        const message = await getErrorMessage(
+          response,
+          `Server error: ${response.status}`
+        );
+        setError(message);
+        return;
       }
 
       const data = await response.json();
@@ -348,7 +391,7 @@ function App() {
       }
     } catch (err) {
       setError("Could not reach the backend. Make sure FastAPI is running.");
-      console.error(err);
+      console.error("Ask error:", err);
     } finally {
       setLoading(false);
     }
@@ -374,17 +417,20 @@ function App() {
         body: formData,
       });
 
-      const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.detail || "Upload failed.");
+        const message = await getErrorMessage(response, "Upload failed.");
+        setUploadError(message);
+        return;
       }
 
+      const data = await response.json();
       setUploadMessage(
         `Uploaded "${data.title}" (${formatFileSize(data.file_size_bytes)}).`
       );
       await fetchDocuments();
     } catch (err) {
-      setUploadError(err.message);
+      setUploadError("Could not reach the backend. Make sure FastAPI is running.");
+      console.error("Upload error:", err);
     } finally {
       setUploading(false);
       if (fileInputRef.current) {
@@ -435,18 +481,24 @@ function App() {
         body: JSON.stringify({ url: trimmed }),
       });
 
-      const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.detail || "Could not add webpage.");
+        const message = await getErrorMessage(
+          response,
+          "Could not add webpage."
+        );
+        setUploadError(message);
+        return;
       }
 
+      const data = await response.json();
       setUploadMessage(
         `Added "${data.title}" (${formatFileSize(data.file_size_bytes)}).`
       );
       setUrlInput("");
       await fetchDocuments();
     } catch (err) {
-      setUploadError(err.message);
+      setUploadError("Could not reach the backend. Make sure FastAPI is running.");
+      console.error("URL upload error:", err);
     } finally {
       setUploading(false);
     }
@@ -461,14 +513,20 @@ function App() {
         headers: { Authorization: `Bearer ${token}` },
       });
 
-      const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.detail || "Could not load document.");
+        const message = await getErrorMessage(
+          response,
+          "Could not load document."
+        );
+        setUploadError(message);
+        return;
       }
 
+      const data = await response.json();
       setViewingDoc(data);
     } catch (err) {
-      setUploadError(err.message);
+      setUploadError("Could not reach the backend. Make sure FastAPI is running.");
+      console.error("View document error:", err);
     } finally {
       setViewLoading(false);
     }
@@ -487,15 +545,20 @@ function App() {
       });
 
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error(data.detail || "Could not delete document.");
+        const message = await getErrorMessage(
+          response,
+          "Could not delete document."
+        );
+        setUploadError(message);
+        return;
       }
 
       setDocuments((prev) => prev.filter((d) => d.id !== docToDelete.id));
       setUploadMessage(`Deleted "${docToDelete.title}".`);
       setDocToDelete(null);
     } catch (err) {
-      setUploadError(err.message);
+      setUploadError("Could not reach the backend. Make sure FastAPI is running.");
+      console.error("Delete document error:", err);
     } finally {
       setDeleting(false);
     }

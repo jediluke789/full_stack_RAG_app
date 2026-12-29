@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
+from google.genai.errors import APIError
 
 from api import app, get_current_user_id
 
@@ -160,6 +161,35 @@ class TestApiEndpoints(unittest.TestCase):
             json={"question": "Follow up?", "conversation_id": 999},
         )
         self.assertEqual(response.status_code, 404)
+
+    def test_upload_rejects_oversized_file(self):
+        app.dependency_overrides[get_current_user_id] = lambda: 1
+        oversized = b"a" * (10 * 1024 * 1024 + 1)
+        response = self.client.post(
+            "/upload",
+            files={"file": ("big.txt", oversized, "text/plain")},
+        )
+        self.assertEqual(response.status_code, 413)
+
+    @patch("api.psycopg.connect")
+    @patch("api.answer_question_from_db")
+    def test_ask_returns_503_when_gemini_unavailable(self, mock_answer_fn, mock_connect):
+        app.dependency_overrides[get_current_user_id] = lambda: 42
+
+        mock_conn = MagicMock()
+        mock_conn.execute.return_value.fetchone.return_value = (10,)
+        mock_connect.return_value.__enter__.return_value = mock_conn
+
+        # Simulate a Gemini 503 UNAVAILABLE error
+        mock_answer_fn.side_effect = APIError(
+            503, {"error": {"message": "The model is overloaded.", "status": "UNAVAILABLE"}}
+        )
+
+        response = self.client.post("/ask", json={"question": "What is 8 * 8?"})
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("temporarily busy", response.json()["detail"])
+
 
 
 if __name__ == "__main__":

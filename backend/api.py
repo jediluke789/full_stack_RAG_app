@@ -1,8 +1,12 @@
 import os
 import psycopg
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, status, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 from pydantic import BaseModel
 import uuid
 import jwt
@@ -20,6 +24,7 @@ from auth import (
 )
 
 from gemini_rag import answer_question_from_db
+from google.genai.errors import APIError
 
 from pathlib import Path
 from fastapi import File, UploadFile
@@ -36,6 +41,12 @@ from ingest import (
 DATABASE_URL = os.environ["DATABASE_URL"]
 
 app = FastAPI()
+
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+#app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB limit
 
 # CORS middleware: tells the browser it's safe for your React app (port 5173)
 # to make requests to this FastAPI backend (port 8000).
@@ -138,7 +149,8 @@ def login(body: AuthRequest) -> dict[str, str]:
 
 
 @app.post("/guest", status_code=status.HTTP_201_CREATED)
-def create_guest() -> dict[str, str]:
+@limiter.limit("5/minute")
+def create_guest(request: Request) -> dict[str, str]:
     """Create a temporary guest user row and return a JWT for it."""
     guest_username = f"guest_{uuid.uuid4().hex[:12]}"
     # Guests never log in with a password, so store a random unusable hash
@@ -195,7 +207,8 @@ def cleanup_guest(body: dict[str, str]) -> dict[str, str]:
 HISTORY_WINDOW = 8  # Last 8 messages (4 user/assistant turns) sent as context
 
 @app.post("/ask")
-def ask(body: QuestionRequest, user_id: int = Depends(get_current_user_id)) -> dict:
+@limiter.limit("15/minute")
+def ask(request: Request, body: QuestionRequest, user_id: int = Depends(get_current_user_id)) -> dict:
     question = body.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
@@ -254,7 +267,39 @@ def ask(body: QuestionRequest, user_id: int = Depends(get_current_user_id)) -> d
         conn.commit()
 
     # Run RAG outside the open transaction while calling Gemini
-    result = answer_question_from_db(question, user_id=user_id, history=history)
+    # Run RAG outside the open transaction while calling Gemini
+    try:
+        result = answer_question_from_db(question, user_id=user_id, history=history)
+    except APIError as err:
+        code = getattr(err, "code", None)
+        msg = str(err)
+        origin = request.headers.get("origin")
+        headers = {}
+        if origin in allowed_origins:
+            headers["Access-Control-Allow-Origin"] = origin
+            headers["Access-Control-Allow-Credentials"] = "true"
+
+        if code == 503 or "503" in msg or "UNAVAILABLE" in msg:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": "The AI service is temporarily busy. Please try again in a few seconds."
+                },
+                headers=headers,
+            )
+        if code == 429 or "429" in msg:
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "detail": "The AI service is temporarily rate-limited. Please wait a moment and try again."
+                },
+                headers=headers,
+            )
+        return JSONResponse(
+            status_code=502,
+            content={"detail": "Could not get a response from the AI service. Please try again."},
+            headers=headers,
+        )
     answer_text = result["answer"].strip()
     sources = result["sources"]
 
@@ -372,7 +417,8 @@ ALLOWED_EXTENSIONS = {".txt", ".md", ".pdf", ".csv", *IMAGE_MIME_TYPES.keys()}
 
 
 @app.post("/upload", status_code=status.HTTP_201_CREATED)
-async def upload_file(file: UploadFile = File(...), user_id: int = Depends(get_current_user_id)) -> dict:
+@limiter.limit("10/minute")
+async def upload_file(request: Request, file: UploadFile = File(...), user_id: int = Depends(get_current_user_id)) -> dict:
     """Receive a .txt, .md, .pdf, or .csv file, extract text, and store chunks in Postgres."""
     filename = file.filename or "untitled.txt"
     extension = Path(filename).suffix.lower()
@@ -383,8 +429,14 @@ async def upload_file(file: UploadFile = File(...), user_id: int = Depends(get_c
             detail=f"Unsupported file type '{extension}'. Supported: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
         )
 
-    raw_bytes = await file.read()
-
+    # Read 1 byte past the limit so we can reject oversized files without loading everything into RAM
+    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"File too large. Maximum allowed size is {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.",
+        )
+    
     # Route the raw bytes to the right extractor based on the file extension
     try:
         if extension == ".pdf":
@@ -426,7 +478,9 @@ async def upload_file(file: UploadFile = File(...), user_id: int = Depends(get_c
 
 
 @app.post("/upload-url", status_code=status.HTTP_201_CREATED)
+@limiter.limit("10/minute")
 def upload_url(
+    request: Request,
     body: UrlUploadRequest,
     user_id: int = Depends(get_current_user_id),
 ) -> dict:
@@ -543,3 +597,17 @@ def delete_document(doc_id: int, user_id: int = Depends(get_current_user_id)) ->
         raise HTTPException(status_code=404, detail="Document not found.")
 
     return {"status": "deleted"}
+
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    origin = request.headers.get("origin")
+    headers = {}
+    if origin in allowed_origins:
+        headers["Access-Control-Allow-Origin"] = origin
+        headers["Access-Control-Allow-Credentials"] = "true"
+
+    return JSONResponse(
+        status_code=429,
+        content={"detail": "Too many requests. Please wait a minute and try again."},
+        headers=headers,
+    )

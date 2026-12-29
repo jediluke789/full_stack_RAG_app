@@ -9,6 +9,9 @@ from pgvector.psycopg import register_vector
 from google.genai import types
 from pydantic import BaseModel
 
+import time
+from google.genai.errors import APIError
+
 # Loads GEMINI_API_KEY from .env
 load_dotenv()
 
@@ -168,14 +171,24 @@ Context:
 
 Question: {question}"""
 
-    response = client.models.generate_content(
-        model=CHAT_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=RagResponse,
-        ),
-    )
+    response = None
+    for attempt in range(3):
+        try:
+            response = client.models.generate_content(
+                model=CHAT_MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=RagResponse,
+                ),
+            )
+            break
+        except APIError as err:
+            is_503 = getattr(err, "code", None) == 503 or "503" in str(err)
+            if is_503 and attempt < 2:
+                time.sleep(1.5 * (attempt + 1))  # waits 1.5s, then 3s
+                continue
+            raise
 
     parsed = response.parsed
     answer_text = parsed.answer if parsed else (response.text or "")
