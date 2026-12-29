@@ -44,12 +44,9 @@ app = FastAPI()
 
 limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
-#app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB limit
 
-# CORS middleware: tells the browser it's safe for your React app (port 5173)
-# to make requests to this FastAPI backend (port 8000).
 
 allowed_origins = [
     origin.strip()
@@ -100,9 +97,7 @@ def signup(body: AuthRequest) -> dict[str, str]:
     hashed = hash_password(body.password)
 
     try:
-        # "with" opens a DB connection and closes it automatically when this block exits
         with psycopg.connect(DATABASE_URL) as conn:
-            # %s placeholders safely parameterize values (prevents SQL injection)
             row = conn.execute(
                 """
                 INSERT INTO users (username, password_hash)
@@ -111,9 +106,8 @@ def signup(body: AuthRequest) -> dict[str, str]:
                 """,
                 (username, hashed),
             ).fetchone()
-            conn.commit()  # Save the new row permanently in PostgreSQL
+            conn.commit()  
     except psycopg.errors.UniqueViolation:
-        # PostgreSQL raises UniqueViolation because username has a UNIQUE constraint
         raise HTTPException(
             status_code=409,  # HTTP 409 Conflict
             detail="That username is already taken.",
@@ -267,7 +261,6 @@ def ask(request: Request, body: QuestionRequest, user_id: int = Depends(get_curr
         conn.commit()
 
     # Run RAG outside the open transaction while calling Gemini
-    # Run RAG outside the open transaction while calling Gemini
     try:
         result = answer_question_from_db(question, user_id=user_id, history=history)
     except APIError as err:
@@ -346,10 +339,7 @@ def list_conversations(user_id: int = Depends(get_current_user_id)) -> list[dict
 
 
 @app.get("/conversations/{conversation_id}/messages")
-def get_conversation_messages(
-    conversation_id: int,
-    user_id: int = Depends(get_current_user_id),
-) -> list[dict]:
+def get_conversation_messages(conversation_id: int, user_id: int = Depends(get_current_user_id)) -> list[dict]:
     """Return all messages in a conversation owned by the logged-in user."""
     with psycopg.connect(DATABASE_URL) as conn:
         convo = conn.execute(
@@ -385,10 +375,7 @@ def get_conversation_messages(
 
 
 @app.delete("/conversations/{conversation_id}")
-def delete_conversation(
-    conversation_id: int,
-    user_id: int = Depends(get_current_user_id),
-) -> dict[str, str]:
+def delete_conversation(conversation_id: int, user_id: int = Depends(get_current_user_id)) -> dict[str, str]:
     """Delete a conversation and cascade-delete all of its messages."""
     with psycopg.connect(DATABASE_URL) as conn:
         deleted = conn.execute(
@@ -479,11 +466,7 @@ async def upload_file(request: Request, file: UploadFile = File(...), user_id: i
 
 @app.post("/upload-url", status_code=status.HTTP_201_CREATED)
 @limiter.limit("10/minute")
-def upload_url(
-    request: Request,
-    body: UrlUploadRequest,
-    user_id: int = Depends(get_current_user_id),
-) -> dict:
+def upload_url(request: Request, body: UrlUploadRequest, user_id: int = Depends(get_current_user_id)) -> dict:
     """Fetch a public webpage, extract its readable text, and save chunks to Postgres."""
     url = body.url.strip()
     parsed = urlparse(url)
@@ -517,9 +500,7 @@ def upload_url(
     return result
 
 @app.get("/documents")
-def list_documents(
-    user_id: int = Depends(get_current_user_id),
-) -> list[dict]:
+def list_documents(user_id: int = Depends(get_current_user_id)) -> list[dict]:
     """Return all documents belonging to the logged-in user."""
     with psycopg.connect(DATABASE_URL) as conn:
         rows = conn.execute(
