@@ -122,15 +122,35 @@ def search_db_chunks(question: str, user_id: int, top_k: int = 3) -> list[dict]:
     ]
 
 
-def answer_question_from_db(question: str, user_id: int) -> dict:
+def answer_question_from_db(question: str, user_id: int, history: list[dict] | None = None) -> dict:
     """Retrieve matching chunks from Postgres for a user and answer with Gemini."""
-    matches = search_db_chunks(question, user_id=user_id, top_k=5)
+    # If this is a follow-up question, include the last user message in the search query
+    # so pgvector still matches the right document (e.g., "What about on weekends?").
+    search_query = question
+    if history:
+        last_user = next(
+            (m["content"] for m in reversed(history) if m["role"] == "user"),
+            "",
+        )
+        if last_user:
+            search_query = f"{last_user} {question}"
+    
+    matches = search_db_chunks(search_query, user_id=user_id, top_k=5)
     context = "\n\n---\n\n".join(
         f"[Source ID: {m['document_id']} | Title: {m['title']}]\n{m['content']}"
         for m in matches
     )
 
+    history_text = ""
+    if history:
+        lines = []
+        for msg in history:
+            label = "User" if msg["role"] == "user" else "Assistant"
+            lines.append(f"{label}: {msg['content']}")
+        history_text = "\n".join(lines)
+
     prompt = f"""Answer the user's question clearly and concisely.
+Use the conversation history below to understand follow-up questions.
 Prioritize the context from the user's uploaded documents below if it is relevant.
 If the context is not relevant (for example, a general knowledge or math question), answer normally using your general knowledge.
 
@@ -139,6 +159,9 @@ Return a JSON object with:
 - "used_source_ids": a list of integer Source IDs from the context that you actually used to form your answer.
   - Only include IDs for documents that directly answer the question (for example, if the question asks about Byte Bistro, do NOT include Oak & Bean's Source ID).
   - If you answered from general knowledge and did not use any document, return an empty list [].
+
+Conversation History:
+{history_text or "None"}
 
 Context:
 {context}

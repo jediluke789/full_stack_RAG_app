@@ -28,11 +28,13 @@ function App() {
   // --- Sidebar tab state ("chat" or "documents") ---
   const [activeTab, setActiveTab] = useState("chat");
 
-  // --- Chat state ---
+  // --- Chat & conversation history state ---
   const [question, setQuestion] = useState("");
-  const [answer, setAnswer] = useState("");
-  const [sources, setSources] = useState([]);
+  const [conversations, setConversations] = useState([]);
+  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [messagesLoading, setMessagesLoading] = useState(false);
   const [error, setError] = useState("");
 
   // --- Documents & upload state ---
@@ -45,15 +47,13 @@ function App() {
   const [urlInput, setUrlInput] = useState("");
 
   // --- Modals state ---
-  // Holds the document currently open in the viewer modal (null = modal closed)
   const [viewingDoc, setViewingDoc] = useState(null);
   const [viewLoading, setViewLoading] = useState(false);
-  // Holds the document awaiting delete confirmation (null = modal closed)
   const [docToDelete, setDocToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Ref to the hidden <input type="file"> so clicking the drop zone opens the OS file picker
   const fileInputRef = useRef(null);
+  const messagesEndRef = useRef(null);
 
   // --- Guest cleanup effect ---
   useEffect(() => {
@@ -81,14 +81,108 @@ function App() {
     };
   }, [isGuest, token]);
 
-  // --- Load the user's documents whenever they log in or switch to the Documents tab ---
+  // --- Load documents when switching to Documents tab ---
   useEffect(() => {
     if (token && activeTab === "documents") {
       fetchDocuments();
     }
   }, [token, activeTab]);
 
-  // Helper to fetch GET /documents and update the list
+  // --- Load conversations when logged in ---
+  useEffect(() => {
+    if (token) {
+      fetchConversations();
+    }
+  }, [token]);
+
+  // --- Auto-scroll chat thread to newest message ---
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
+
+  async function fetchConversations() {
+    try {
+      const response = await fetch(`${API_URL}/conversations`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (response.status === 401) {
+        handleLogout();
+        setAuthError("Your session expired. Please log in again.");
+        return;
+      }
+
+      if (!response.ok) return;
+
+      const data = await response.json();
+      setConversations(data);
+    } catch (err) {
+      console.error("Could not load conversations:", err);
+    }
+  }
+
+  async function handleSelectConversation(conversationId) {
+    setActiveTab("chat");
+    setActiveConversationId(conversationId);
+    setMessagesLoading(true);
+    setError("");
+
+    try {
+      const response = await fetch(
+        `${API_URL}/conversations/${conversationId}/messages`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+
+      if (response.status === 401) {
+        handleLogout();
+        setAuthError("Your session expired. Please log in again.");
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error("Could not load messages.");
+      }
+
+      const data = await response.json();
+      setMessages(data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setMessagesLoading(false);
+    }
+  }
+
+  function handleNewChat() {
+    setActiveTab("chat");
+    setActiveConversationId(null);
+    setMessages([]);
+    setQuestion("");
+    setError("");
+  }
+
+  async function handleDeleteConversation(conversationId) {
+    try {
+      const response = await fetch(
+        `${API_URL}/conversations/${conversationId}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+
+      if (!response.ok) return;
+
+      setConversations((prev) => prev.filter((c) => c.id !== conversationId));
+      if (activeConversationId === conversationId) {
+        handleNewChat();
+      }
+    } catch (err) {
+      console.error("Could not delete conversation:", err);
+    }
+  }
+
   async function fetchDocuments() {
     setDocsLoading(true);
     setUploadError("");
@@ -189,8 +283,9 @@ function App() {
     setUsername("");
     setIsGuest(false);
     setQuestion("");
-    setAnswer("");
-    setSources([]);
+    setConversations([]);
+    setActiveConversationId(null);
+    setMessages([]);
     setError("");
     setDocuments([]);
     setUploadMessage("");
@@ -202,12 +297,15 @@ function App() {
   // --- Chat handler ---
   async function handleAskSubmit(e) {
     e.preventDefault();
-    if (!question.trim()) return;
+    const trimmed = question.trim();
+    if (!trimmed) return;
 
     setLoading(true);
     setError("");
-    setAnswer("");
-    setSources([]);
+    setQuestion("");
+
+    // Show user message immediately for a responsive feel
+    setMessages((prev) => [...prev, { role: "user", content: trimmed }]);
 
     try {
       const response = await fetch(`${API_URL}/ask`, {
@@ -216,7 +314,10 @@ function App() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({
+          question: trimmed,
+          conversation_id: activeConversationId,
+        }),
       });
 
       if (response.status === 401) {
@@ -230,8 +331,21 @@ function App() {
       }
 
       const data = await response.json();
-      setAnswer(data.answer);
-      setSources(data.sources || []);
+      const wasNewConversation = activeConversationId == null;
+
+      setActiveConversationId(data.conversation_id);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          content: data.answer,
+          sources: data.sources || [],
+        },
+      ]);
+
+      if (wasNewConversation) {
+        fetchConversations();
+      }
     } catch (err) {
       setError("Could not reach the backend. Make sure FastAPI is running.");
       console.error(err);
@@ -240,7 +354,7 @@ function App() {
     }
   }
 
-  // --- Upload handlers (shared by both click-to-browse and drag-and-drop) ---
+  // --- Upload handlers ---
   async function uploadFile(file) {
     if (!file) return;
 
@@ -248,15 +362,12 @@ function App() {
     setUploadError("");
     setUploadMessage("");
 
-    // Package the binary file in FormData under the field name "file"
-    // (must match the `file: UploadFile = File(...)` parameter in api.py)
     const formData = new FormData();
     formData.append("file", file);
 
     try {
       const response = await fetch(`${API_URL}/upload`, {
         method: "POST",
-        // Do NOT set Content-Type here — the browser sets multipart boundary automatically
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -269,15 +380,13 @@ function App() {
       }
 
       setUploadMessage(
-      `Uploaded "${data.title}" (${formatFileSize(data.file_size_bytes)}).`
+        `Uploaded "${data.title}" (${formatFileSize(data.file_size_bytes)}).`
       );
-      // Refresh the list below the upload box so the new file appears right away
       await fetchDocuments();
     } catch (err) {
       setUploadError(err.message);
     } finally {
       setUploading(false);
-      // Reset the hidden file input so uploading the same file again still triggers onChange
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
@@ -290,7 +399,7 @@ function App() {
   }
 
   function handleDragOver(e) {
-    e.preventDefault(); // Stops the browser from opening the file in the tab
+    e.preventDefault();
     setIsDragging(true);
   }
 
@@ -365,7 +474,7 @@ function App() {
     }
   }
 
-  // --- Delete confirmation handler (runs only after user clicks "Yes, Delete") ---
+  // --- Delete confirmation handler ---
   async function confirmDeleteDocument() {
     if (!docToDelete) return;
 
@@ -382,10 +491,9 @@ function App() {
         throw new Error(data.detail || "Could not delete document.");
       }
 
-      // Remove the deleted document from React state right away
       setDocuments((prev) => prev.filter((d) => d.id !== docToDelete.id));
       setUploadMessage(`Deleted "${docToDelete.title}".`);
-      setDocToDelete(null); // Close the confirmation modal
+      setDocToDelete(null);
     } catch (err) {
       setUploadError(err.message);
     } finally {
@@ -472,7 +580,6 @@ function App() {
   // --- View 2: Main logged-in app with left sidebar ---
   return (
     <div className="app-shell">
-      {/* Left sidebar navigation */}
       <aside className="sidebar">
         <div className="sidebar-brand">RAG Assistant</div>
 
@@ -493,6 +600,52 @@ function App() {
           </button>
         </nav>
 
+        <div className="conversations-section">
+          <button
+            type="button"
+            className="new-chat-btn"
+            onClick={handleNewChat}
+          >
+            + New Chat
+          </button>
+
+          <span className="conversations-label">History</span>
+
+          {conversations.length === 0 ? (
+            <p className="muted-text">No past chats yet.</p>
+          ) : (
+            <ul className="conversations-list">
+              {conversations.map((convo) => (
+                <li
+                  key={convo.id}
+                  className={`conversation-item ${
+                    activeTab === "chat" && activeConversationId === convo.id
+                      ? "active"
+                      : ""
+                  }`}
+                >
+                  <button
+                    type="button"
+                    className="conversation-select-btn"
+                    onClick={() => handleSelectConversation(convo.id)}
+                    title={convo.title}
+                  >
+                    {convo.title}
+                  </button>
+                  <button
+                    type="button"
+                    className="conversation-delete-btn"
+                    onClick={() => handleDeleteConversation(convo.id)}
+                    title="Delete chat"
+                  >
+                    &times;
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
         <div className="sidebar-footer">
           <span className="user-badge">
             {isGuest ? "Guest (temporary)" : username}
@@ -503,11 +656,69 @@ function App() {
         </div>
       </aside>
 
-      {/* Right main content area */}
       <main className="main-content">
         {activeTab === "chat" ? (
-          <section className="panel">
+          <section className="panel chat-panel">
             <h1 className="page-title">Ask a Question</h1>
+
+            <div className="messages-container">
+              {messagesLoading ? (
+                <p className="muted-text">Loading conversation...</p>
+              ) : messages.length === 0 ? (
+                <div className="empty-chat-state">
+                  Ask a question about your uploaded documents to start a
+                  conversation.
+                </div>
+              ) : (
+                messages.map((msg, idx) => (
+                  <div
+                    key={msg.id ?? idx}
+                    className={`message-bubble ${
+                      msg.role === "user" ? "message-user" : "message-assistant"
+                    }`}
+                  >
+                    <p className="message-content">{msg.content}</p>
+
+                    {msg.role === "assistant" && msg.sources?.length > 0 && (
+                      <div className="sources-list">
+                        <span className="sources-label">Sources:</span>
+                        {msg.sources.map((src, sIdx) => (
+                          <button
+                            key={src.document_id ?? `${src.title}-${sIdx}`}
+                            type="button"
+                            className="source-pill"
+                            onClick={() =>
+                              src.document_id != null &&
+                              handleViewDocument(src.document_id)
+                            }
+                            disabled={viewLoading || src.document_id == null}
+                            title={
+                              src.similarity != null
+                                ? `View document (Similarity: ${Math.round(
+                                    src.similarity * 100
+                                  )}%)`
+                                : "View document"
+                            }
+                          >
+                            {src.title}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+
+              {loading && (
+                <div className="message-bubble message-assistant">
+                  <p className="message-content muted-text">Thinking...</p>
+                </div>
+              )}
+
+              <div ref={messagesEndRef} />
+            </div>
+
+            {error && <p className="error">{error}</p>}
 
             <form onSubmit={handleAskSubmit} className="ask-form">
               <input
@@ -521,46 +732,11 @@ function App() {
                 {loading ? "Thinking..." : "Ask"}
               </button>
             </form>
-
-            {error && <p className="error">{error}</p>}
-
-            {answer && (
-              <div className="answer-box">
-                <h2>Answer</h2>
-                <p>{answer}</p>
-
-                {sources.length > 0 && (
-                  <div className="sources-list">
-                    <span className="sources-label">Sources:</span>
-                    {sources.map((src, idx) => (
-                      <button
-                        key={src.document_id ?? `${src.title}-${idx}`}
-                        type="button"
-                        className="source-pill"
-                        onClick={() =>
-                          src.document_id != null &&
-                          handleViewDocument(src.document_id)
-                        }
-                        disabled={viewLoading || src.document_id == null}
-                        title={
-                          src.similarity != null
-                            ? `View document (Similarity: ${Math.round(src.similarity * 100)}%)`
-                            : "View document"
-                        }
-                      >
-                        {src.title}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </section>
         ) : (
           <section className="panel">
             <h1 className="page-title">Your Documents</h1>
 
-            {/* Drag-and-drop upload zone */}
             <div
               className={`dropzone ${isDragging ? "dragging" : ""} ${
                 uploading ? "disabled" : ""
@@ -570,7 +746,6 @@ function App() {
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
             >
-              {/* Hidden file input triggered when user clicks the dropzone */}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -584,10 +759,11 @@ function App() {
                   : "Drag & drop a file here, or click to upload"}
               </p>
               <p className="dropzone-subtitle">
-                Supported formats: .pdf, .csv, .md, .txt, .png, .jpg, .jpeg, .webp
+                Supported formats: .pdf, .csv, .md, .txt, .png, .jpg, .jpeg,
+                .webp
               </p>
             </div>
-            {/* Website URL ingestion form */}
+
             <form onSubmit={handleUrlSubmit} className="url-form">
               <input
                 type="url"
@@ -604,7 +780,6 @@ function App() {
             {uploadMessage && <p className="success">{uploadMessage}</p>}
             {uploadError && <p className="error">{uploadError}</p>}
 
-            {/* Uploaded documents list */}
             <div className="docs-section">
               <h2>Uploaded Files</h2>
 
@@ -612,7 +787,8 @@ function App() {
                 <p className="muted-text">Loading documents...</p>
               ) : documents.length === 0 ? (
                 <p className="muted-text">
-                  No documents uploaded yet. Upload one above to start searching it!
+                  No documents uploaded yet. Upload one above to start searching
+                  it!
                 </p>
               ) : (
                 <ul className="doc-list">
@@ -623,8 +799,8 @@ function App() {
                         <span className="doc-meta">
                           {doc.source_type.toUpperCase()}
                           {doc.file_size_bytes != null && (
-                          <> &middot; {formatFileSize(doc.file_size_bytes)}</>
-                         )}
+                            <> &middot; {formatFileSize(doc.file_size_bytes)}</>
+                          )}
                         </span>
                       </div>
 
@@ -640,7 +816,6 @@ function App() {
                         <button
                           type="button"
                           className="delete-btn"
-                          // Opens the confirmation modal instead of deleting immediately
                           onClick={() => setDocToDelete(doc)}
                         >
                           Delete
@@ -657,13 +832,10 @@ function App() {
 
       {/* Modal 1: View document contents */}
       {viewingDoc && (
-        <div
-          className="modal-overlay"
-          onClick={() => setViewingDoc(null)} // Clicking dark backdrop closes modal
-        >
+        <div className="modal-overlay" onClick={() => setViewingDoc(null)}>
           <div
             className="modal-box modal-large"
-            onClick={(e) => e.stopPropagation()} // Stops clicks inside box from closing it
+            onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
               <h2>{viewingDoc.title}</h2>
@@ -680,16 +852,13 @@ function App() {
         </div>
       )}
 
-      {/* Modal 2: Delete confirmation ("Are you sure?") */}
+      {/* Modal 2: Delete confirmation */}
       {docToDelete && (
         <div
           className="modal-overlay"
           onClick={() => !deleting && setDocToDelete(null)}
         >
-          <div
-            className="modal-box"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <h2>Delete Document?</h2>
             <p>
               Are you sure you want to delete{" "}

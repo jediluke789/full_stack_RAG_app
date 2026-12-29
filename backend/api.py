@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import uuid
 import jwt
+import json
 
 # Load variables from .env BEFORE importing auth or gemini_rag, because those files
 # immediately read os.environ["JWT_SECRET_KEY"] and os.environ["DATABASE_URL"].
@@ -59,6 +60,7 @@ class AuthRequest(BaseModel):
 
 class QuestionRequest(BaseModel):
     question: str
+    conversation_id: int | None = None
 
 class UrlUploadRequest(BaseModel):
     url: str
@@ -182,14 +184,175 @@ def cleanup_guest(body: dict[str, str]) -> dict[str, str]:
 
     return {"status": "deleted"}
 
+
+HISTORY_WINDOW = 8  # Last 8 messages (4 user/assistant turns) sent as context
+
 @app.post("/ask")
 def ask(body: QuestionRequest, user_id: int = Depends(get_current_user_id)) -> dict:
-    # Only search chunks belonging to THIS user_id inside PostgreSQL
-    result = answer_question_from_db(body.question, user_id=user_id)
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question cannot be empty.")
+
+    with psycopg.connect(DATABASE_URL) as conn:
+        if body.conversation_id is not None:
+            # Verify this conversation exists and belongs to this user
+            convo = conn.execute(
+                """
+                SELECT id FROM conversations
+                WHERE id = %s AND user_id = %s
+                """,
+                (body.conversation_id, user_id),
+            ).fetchone()
+            if not convo:
+                raise HTTPException(status_code=404, detail="Conversation not found.")
+            conversation_id = convo[0]
+
+            # Fetch the most recent messages, then reverse to oldest -> newest order
+            history_rows = conn.execute(
+                """
+                SELECT role, content
+                FROM messages
+                WHERE conversation_id = %s
+                ORDER BY id DESC
+                LIMIT %s
+                """,
+                (conversation_id, HISTORY_WINDOW),
+            ).fetchall()
+            history = [
+                {"role": row[0], "content": row[1]}
+                for row in reversed(history_rows)
+            ]
+        else:
+            # Start a new conversation titled with the start of the first question
+            title = question[:60] + ("..." if len(question) > 60 else "")
+            convo = conn.execute(
+                """
+                INSERT INTO conversations (user_id, title)
+                VALUES (%s, %s)
+                RETURNING id
+                """,
+                (user_id, title),
+            ).fetchone()
+            conversation_id = convo[0]
+            history = []
+
+        # Save the user's message first
+        conn.execute(
+            """
+            INSERT INTO messages (conversation_id, role, content)
+            VALUES (%s, 'user', %s)
+            """,
+            (conversation_id, question),
+        )
+        conn.commit()
+
+    # Run RAG outside the open transaction while calling Gemini
+    result = answer_question_from_db(question, user_id=user_id, history=history)
+    answer_text = result["answer"].strip()
+    sources = result["sources"]
+
+    # Save the assistant's reply + cited sources JSON
+    with psycopg.connect(DATABASE_URL) as conn:
+        conn.execute(
+            """
+            INSERT INTO messages (conversation_id, role, content, sources)
+            VALUES (%s, 'assistant', %s, %s::jsonb)
+            """,
+            (conversation_id, answer_text, json.dumps(sources)),
+        )
+        conn.commit()
+
     return {
-        "answer": result["answer"].strip(),
-        "sources": result["sources"],
+        "conversation_id": conversation_id,
+        "answer": answer_text,
+        "sources": sources,
     }
+
+
+@app.get("/conversations")
+def list_conversations(user_id: int = Depends(get_current_user_id)) -> list[dict]:
+    """Return all conversations belonging to the logged-in user, newest first."""
+    with psycopg.connect(DATABASE_URL) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, title, created_at
+            FROM conversations
+            WHERE user_id = %s
+            ORDER BY id DESC
+            """,
+            (user_id,),
+        ).fetchall()
+
+    return [
+        {
+            "id": row[0],
+            "title": row[1],
+            "created_at": row[2].isoformat() if row[2] else None,
+        }
+        for row in rows
+    ]
+
+
+@app.get("/conversations/{conversation_id}/messages")
+def get_conversation_messages(
+    conversation_id: int,
+    user_id: int = Depends(get_current_user_id),
+) -> list[dict]:
+    """Return all messages in a conversation owned by the logged-in user."""
+    with psycopg.connect(DATABASE_URL) as conn:
+        convo = conn.execute(
+            """
+            SELECT id FROM conversations
+            WHERE id = %s AND user_id = %s
+            """,
+            (conversation_id, user_id),
+        ).fetchone()
+        if not convo:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+
+        rows = conn.execute(
+            """
+            SELECT id, role, content, sources, created_at
+            FROM messages
+            WHERE conversation_id = %s
+            ORDER BY id ASC
+            """,
+            (conversation_id,),
+        ).fetchall()
+
+    return [
+        {
+            "id": row[0],
+            "role": row[1],
+            "content": row[2],
+            "sources": row[3] or [],
+            "created_at": row[4].isoformat() if row[4] else None,
+        }
+        for row in rows
+    ]
+
+
+@app.delete("/conversations/{conversation_id}")
+def delete_conversation(
+    conversation_id: int,
+    user_id: int = Depends(get_current_user_id),
+) -> dict[str, str]:
+    """Delete a conversation and cascade-delete all of its messages."""
+    with psycopg.connect(DATABASE_URL) as conn:
+        deleted = conn.execute(
+            """
+            DELETE FROM conversations
+            WHERE id = %s AND user_id = %s
+            RETURNING id
+            """,
+            (conversation_id, user_id),
+        ).fetchone()
+        conn.commit()
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    return {"status": "deleted"}
 
 IMAGE_MIME_TYPES = {
     ".png": "image/png",

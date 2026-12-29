@@ -88,9 +88,15 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertIn("user_id", sql.lower())
         self.assertIn(42, params)
 
+    @patch("api.psycopg.connect")
     @patch("api.answer_question_from_db")
-    def test_ask_returns_stripped_answer_for_current_user(self, mock_answer_fn):
+    def test_ask_returns_stripped_answer_for_current_user(self, mock_answer_fn, mock_connect):
         app.dependency_overrides[get_current_user_id] = lambda: 42
+
+        mock_conn = MagicMock()
+        mock_conn.execute.return_value.fetchone.return_value = (10,)  # new conversation_id
+        mock_connect.return_value.__enter__.return_value = mock_conn
+
         mock_answer_fn.return_value = {
             "answer": "  Paris is the capital of France.  \n",
             "sources": [{"title": "geography_notes.txt"}],
@@ -102,6 +108,7 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertEqual(
             response.json(),
             {
+                "conversation_id": 10,
                 "answer": "Paris is the capital of France.",
                 "sources": [{"title": "geography_notes.txt"}],
             },
@@ -109,7 +116,50 @@ class TestApiEndpoints(unittest.TestCase):
         mock_answer_fn.assert_called_once_with(
             "What is the capital of France?",
             user_id=42,
+            history=[],
         )
+
+    # --- Conversation auth & isolation tests ---
+    def test_conversations_endpoints_require_auth(self):
+        self.assertEqual(self.client.get("/conversations").status_code, 401)
+        self.assertEqual(self.client.get("/conversations/1/messages").status_code, 401)
+        self.assertEqual(self.client.delete("/conversations/1").status_code, 401)
+
+    @patch("api.psycopg.connect")
+    def test_get_conversation_messages_returns_404_when_not_owned(self, mock_connect):
+        app.dependency_overrides[get_current_user_id] = lambda: 2
+
+        mock_conn = MagicMock()
+        mock_conn.execute.return_value.fetchone.return_value = None
+        mock_connect.return_value.__enter__.return_value = mock_conn
+
+        response = self.client.get("/conversations/999/messages")
+        self.assertEqual(response.status_code, 404)
+
+    @patch("api.psycopg.connect")
+    def test_delete_conversation_returns_404_when_not_owned(self, mock_connect):
+        app.dependency_overrides[get_current_user_id] = lambda: 2
+
+        mock_conn = MagicMock()
+        mock_conn.execute.return_value.fetchone.return_value = None
+        mock_connect.return_value.__enter__.return_value = mock_conn
+
+        response = self.client.delete("/conversations/999")
+        self.assertEqual(response.status_code, 404)
+
+    @patch("api.psycopg.connect")
+    def test_ask_with_unowned_conversation_returns_404(self, mock_connect):
+        app.dependency_overrides[get_current_user_id] = lambda: 2
+
+        mock_conn = MagicMock()
+        mock_conn.execute.return_value.fetchone.return_value = None
+        mock_connect.return_value.__enter__.return_value = mock_conn
+
+        response = self.client.post(
+            "/ask",
+            json={"question": "Follow up?", "conversation_id": 999},
+        )
+        self.assertEqual(response.status_code, 404)
 
 
 if __name__ == "__main__":

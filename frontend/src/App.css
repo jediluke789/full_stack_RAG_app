@@ -21,7 +21,7 @@
 /* --- Two-column shell for logged-in users --- */
 .app-shell {
   display: flex;
-  min-height: 100vh;
+  height: 100vh;
   font-family: system-ui, -apple-system, sans-serif;
   color: #111827;
   background-color: #f9fafb;
@@ -29,14 +29,15 @@
 
 /* Fixed left sidebar */
 .sidebar {
-  width: 220px;
+  width: 240px;
   flex-shrink: 0;
   background-color: #ffffff;
   border-right: 1px solid #e5e7eb;
   padding: 20px 14px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
+  overflow: hidden;
 }
 
 .sidebar-brand {
@@ -71,6 +72,106 @@
   background-color: #eff6ff;
   color: #1d4ed8;
   font-weight: 600;
+}
+
+/* Sidebar conversation history list */
+.conversations-section {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #e5e7eb;
+}
+
+.new-chat-btn {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 14px;
+  font-weight: 600;
+  background-color: #2563eb;
+  color: #ffffff;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.new-chat-btn:hover {
+  background-color: #1d4ed8;
+}
+
+.conversations-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #6b7280;
+  padding: 0 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  text-align: left;
+}
+
+.conversations-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.conversation-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  padding: 2px;
+}
+
+.conversation-item.active {
+  background-color: #eff6ff;
+}
+
+.conversation-item:hover:not(.active) {
+  background-color: #f3f4f6;
+}
+
+.conversation-select-btn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 7px 8px;
+  font-size: 13px;
+  border: none;
+  background: transparent;
+  color: #374151;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-item.active .conversation-select-btn {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.conversation-delete-btn {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: #9ca3af;
+  cursor: pointer;
+  padding: 4px 6px;
+  font-size: 14px;
+  border-radius: 4px;
+  line-height: 1;
+}
+
+.conversation-delete-btn:hover {
+  color: #dc2626;
+  background-color: #fee2e2;
 }
 
 /* Pushes username and Log Out button to the bottom of the sidebar */
@@ -109,13 +210,23 @@
 /* Right main content pane */
 .main-content {
   flex: 1;
-  padding: 40px 32px;
+  padding: 32px;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
 }
 
 .panel {
-  max-width: 720px;
+  width: 100%;
+  max-width: 760px;
   margin: 0 auto;
+}
+
+.chat-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
 
 .page-title {
@@ -125,9 +236,55 @@
 }
 
 /* --- Chat screen --- */
+.messages-container {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 2px 16px;
+  text-align: left;
+}
+
+.empty-chat-state {
+  margin: auto;
+  text-align: center;
+  color: #6b7280;
+  font-size: 15px;
+  padding: 40px 16px;
+}
+
+.message-bubble {
+  max-width: 85%;
+  padding: 12px 16px;
+  border-radius: 10px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.message-user {
+  align-self: flex-end;
+  background-color: #2563eb;
+  color: #ffffff;
+}
+
+.message-assistant {
+  align-self: flex-start;
+  background-color: #ffffff;
+  color: #111827;
+  border: 1px solid #e5e7eb;
+}
+
+.message-content {
+  margin: 0;
+  font-size: 15px;
+}
+
 .ask-form {
   display: flex;
   gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #e5e7eb;
 }
 
 .ask-form input {
@@ -154,18 +311,42 @@
   cursor: not-allowed;
 }
 
-.answer-box {
-  margin-top: 24px;
-  padding: 16px;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  background-color: #ffffff;
-  line-height: 1.6;
+/* Source citation pills */
+.sources-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #e5e7eb;
 }
 
-.answer-box h2 {
-  margin: 0 0 8px 0;
-  font-size: 18px;
+.sources-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #6b7280;
+}
+
+.source-pill {
+  font-size: 0.75rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: 9999px;
+  border: 1px solid #d1d5db;
+  background-color: #f3f4f6;
+  color: #374151;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.source-pill:hover:not(:disabled) {
+  background-color: #e5e7eb;
+  border-color: #9ca3af;
+}
+
+.source-pill:disabled {
+  cursor: default;
+  opacity: 0.7;
 }
 
 /* --- Documents screen --- */
@@ -235,7 +416,7 @@
 .doc-info {
   display: flex;
   flex-direction: column;
-  align-items: flex-start; /* Aligns both the title and metadata to the left edge */
+  align-items: flex-start;
   gap: 2px;
   min-width: 0;
   text-align: left;
@@ -292,7 +473,7 @@
 /* --- Modals (View & Delete Confirmation) --- */
 .modal-overlay {
   position: fixed;
-  inset: 0; /* Covers top/right/bottom/left: 0 */
+  inset: 0;
   background-color: rgba(17, 24, 39, 0.5);
   display: flex;
   align-items: center;
@@ -349,10 +530,11 @@
   border: 1px solid #e5e7eb;
   border-radius: 6px;
   overflow-y: auto;
-  white-space: pre-wrap; /* Preserves line breaks while wrapping long lines */
+  white-space: pre-wrap;
   font-family: ui-monospace, SFMono-Regular, monospace;
   font-size: 13px;
   line-height: 1.5;
+  text-align: left;
 }
 
 .modal-actions {
@@ -379,8 +561,9 @@
 
 /* --- Status text --- */
 .error {
-  margin-top: 14px;
+  margin-top: 10px;
   color: #dc2626;
+  font-size: 14px;
 }
 
 .success {
