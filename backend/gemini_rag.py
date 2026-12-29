@@ -12,7 +12,6 @@ from pydantic import BaseModel
 import time
 from google.genai.errors import APIError
 
-# Loads GEMINI_API_KEY from .env
 load_dotenv()
 
 client = genai.Client()
@@ -50,7 +49,6 @@ def chunk_md_files(folder: str ="docs") -> list[str]:
     """
     chunks = []
     for file in Path(folder).glob("*.md"):
-        # Reads each file and seperates by paragraph spacers
         for p in file.read_text(encoding="utf-8").split("\n\n"):
             if p.strip():
                 chunks.append(p.strip())

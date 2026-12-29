@@ -24,7 +24,7 @@ def chunk_text(text: str, chunk_size: int = 800, overlap: int = 150) -> list[str
 
     chunks = []
     start = 0
-    step = chunk_size - overlap  # How far forward we slide the window each loop
+    step = chunk_size - overlap  
 
     while start < len(cleaned):
         end = start + chunk_size
@@ -36,16 +36,12 @@ def chunk_text(text: str, chunk_size: int = 800, overlap: int = 150) -> list[str
         if end >= len(cleaned):
             break
 
-        # Move forward by `step` so the next chunk overlaps the end of this one
         start += step
 
     return chunks
 
 def extract_text_from_pdf(raw_bytes: bytes) -> str:
     """Extract selectable text from a PDF held in memory."""
-    # PdfReader expects a file-like object, not raw bytes.
-    # io.BytesIO wraps the uploaded bytes so Python treats them like an open file
-    # without ever writing a temp file to your hard drive.
     reader = PdfReader(io.BytesIO(raw_bytes))
 
     pages_text: list[str] = []
@@ -70,7 +66,6 @@ def extract_text_from_csv(raw_bytes: bytes) -> str:
 
     rows_text: list[str] = []
     for row_num, row in enumerate(reader, start=1):
-        # Join each non-empty column as "Header: Value" separated by " | "
         pairs = [
             f"{key.strip()}: {val.strip()}"
             for key, val in row.items()
@@ -128,7 +123,6 @@ def save_document_and_chunks(user_id: int, title: str, source_type: str, text: s
     if not chunks:
         raise ValueError("No readable text found in the uploaded content.")
 
-    #vectors = embed(chunks)
     chunks_with_title = [f"Document: {title}\n{chunk}" for chunk in chunks]
     vectors = embed(chunks_with_title)
 
