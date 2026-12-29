@@ -183,10 +183,13 @@ def cleanup_guest(body: dict[str, str]) -> dict[str, str]:
     return {"status": "deleted"}
 
 @app.post("/ask")
-def ask(body: QuestionRequest, user_id: int = Depends(get_current_user_id)) -> dict[str, str]:
+def ask(body: QuestionRequest, user_id: int = Depends(get_current_user_id)) -> dict:
     # Only search chunks belonging to THIS user_id inside PostgreSQL
-    answer = answer_question_from_db(body.question, user_id=user_id)
-    return {"answer": answer.strip()}
+    result = answer_question_from_db(body.question, user_id=user_id)
+    return {
+        "answer": result["answer"].strip(),
+        "sources": result["sources"],
+    }
 
 IMAGE_MIME_TYPES = {
     ".png": "image/png",

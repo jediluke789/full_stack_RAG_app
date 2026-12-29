@@ -31,6 +31,7 @@ function App() {
   // --- Chat state ---
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
+  const [sources, setSources] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -189,6 +190,7 @@ function App() {
     setIsGuest(false);
     setQuestion("");
     setAnswer("");
+    setSources([]);
     setError("");
     setDocuments([]);
     setUploadMessage("");
@@ -205,6 +207,7 @@ function App() {
     setLoading(true);
     setError("");
     setAnswer("");
+    setSources([]);
 
     try {
       const response = await fetch(`${API_URL}/ask`, {
@@ -228,6 +231,7 @@ function App() {
 
       const data = await response.json();
       setAnswer(data.answer);
+      setSources(data.sources || []);
     } catch (err) {
       setError("Could not reach the backend. Make sure FastAPI is running.");
       console.error(err);
@@ -524,6 +528,31 @@ function App() {
               <div className="answer-box">
                 <h2>Answer</h2>
                 <p>{answer}</p>
+
+                {sources.length > 0 && (
+                  <div className="sources-list">
+                    <span className="sources-label">Sources:</span>
+                    {sources.map((src, idx) => (
+                      <button
+                        key={src.document_id ?? `${src.title}-${idx}`}
+                        type="button"
+                        className="source-pill"
+                        onClick={() =>
+                          src.document_id != null &&
+                          handleViewDocument(src.document_id)
+                        }
+                        disabled={viewLoading || src.document_id == null}
+                        title={
+                          src.similarity != null
+                            ? `View document (Similarity: ${Math.round(src.similarity * 100)}%)`
+                            : "View document"
+                        }
+                      >
+                        {src.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </section>

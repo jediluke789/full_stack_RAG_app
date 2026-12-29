@@ -6,6 +6,9 @@ import os
 import psycopg
 from pgvector.psycopg import register_vector
 
+from google.genai import types
+from pydantic import BaseModel
+
 # Loads GEMINI_API_KEY from .env
 load_dotenv()
 
@@ -85,16 +88,20 @@ def answer_question(question:str, chunks: list[str], chunk_vectors: np.ndarray) 
     """
     return ("\n" + ask_llm(prompt) + "\n")
 
+class RagResponse(BaseModel):
+    answer: str
+    used_source_ids: list[int]
+
+
 def search_db_chunks(question: str, user_id: int, top_k: int = 3) -> list[dict]:
     """Embed the question and fetch the top_k closest chunks for this user from PostgreSQL."""
-    # Embed the single question and grab the 1D vector as a Python list
     q_vector = embed([question])[0].tolist()
 
     with psycopg.connect(DATABASE_URL) as conn:
         register_vector(conn)
         rows = conn.execute(
             """
-            SELECT c.content, d.title, 1 - (c.embedding <=> %s::vector) AS similarity
+            SELECT c.content, d.title, d.id, 1 - (c.embedding <=> %s::vector) AS similarity
             FROM chunks c
             JOIN documents d ON c.document_id = d.id
             WHERE c.user_id = %s
@@ -105,20 +112,33 @@ def search_db_chunks(question: str, user_id: int, top_k: int = 3) -> list[dict]:
         ).fetchall()
 
     return [
-        {"content": row[0], "title": row[1], "similarity": float(row[2])}
+        {
+            "content": row[0],
+            "title": row[1],
+            "document_id": row[2],
+            "similarity": float(row[3]),
+        }
         for row in rows
     ]
 
-def answer_question_from_db(question: str, user_id: int) -> str:
+
+def answer_question_from_db(question: str, user_id: int) -> dict:
     """Retrieve matching chunks from Postgres for a user and answer with Gemini."""
-    matches = search_db_chunks(question, user_id=user_id, top_k=3)
+    matches = search_db_chunks(question, user_id=user_id, top_k=5)
     context = "\n\n---\n\n".join(
-        f"[Source: {m['title']}]\n{m['content']}" for m in matches
+        f"[Source ID: {m['document_id']} | Title: {m['title']}]\n{m['content']}"
+        for m in matches
     )
 
     prompt = f"""Answer the user's question clearly and concisely.
 Prioritize the context from the user's uploaded documents below if it is relevant.
 If the context is not relevant (for example, a general knowledge or math question), answer normally using your general knowledge.
+
+Return a JSON object with:
+- "answer": your answer to the user.
+- "used_source_ids": a list of integer Source IDs from the context that you actually used to form your answer.
+  - Only include IDs for documents that directly answer the question (for example, if the question asks about Byte Bistro, do NOT include Oak & Bean's Source ID).
+  - If you answered from general knowledge and did not use any document, return an empty list [].
 
 Context:
 {context}
@@ -128,8 +148,34 @@ Question: {question}"""
     response = client.models.generate_content(
         model=CHAT_MODEL,
         contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=RagResponse,
+        ),
     )
-    return response.text or ""
+
+    parsed = response.parsed
+    answer_text = parsed.answer if parsed else (response.text or "")
+    used_ids = set(parsed.used_source_ids) if parsed else set()
+
+    # Keep only documents Gemini actually cited, deduplicated in rank order
+    seen = set()
+    sources = []
+    for m in matches:
+        doc_id = m["document_id"]
+        if doc_id not in used_ids or doc_id in seen:
+            continue
+        seen.add(doc_id)
+        sources.append({
+            "document_id": doc_id,
+            "title": m["title"],
+            "similarity": round(m["similarity"], 3),
+        })
+
+    return {
+        "answer": answer_text,
+        "sources": sources,
+    }
 
 def run() -> None:
     """

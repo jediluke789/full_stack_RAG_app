@@ -91,12 +91,21 @@ class TestApiEndpoints(unittest.TestCase):
     @patch("api.answer_question_from_db")
     def test_ask_returns_stripped_answer_for_current_user(self, mock_answer_fn):
         app.dependency_overrides[get_current_user_id] = lambda: 42
-        mock_answer_fn.return_value = "  Paris is the capital of France.  \n"
+        mock_answer_fn.return_value = {
+            "answer": "  Paris is the capital of France.  \n",
+            "sources": [{"title": "geography_notes.txt"}],
+        }
 
         response = self.client.post("/ask", json={"question": "What is the capital of France?"})
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"answer": "Paris is the capital of France."})
+        self.assertEqual(
+            response.json(),
+            {
+                "answer": "Paris is the capital of France.",
+                "sources": [{"title": "geography_notes.txt"}],
+            },
+        )
         mock_answer_fn.assert_called_once_with(
             "What is the capital of France?",
             user_id=42,
