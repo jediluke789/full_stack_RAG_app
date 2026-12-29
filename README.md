@@ -12,7 +12,7 @@
 ```mermaid
 xychart-beta
     title "MRR Comparison (4-Document Distractor Corpus, 17 Questions)"
-    x-axis ["800/150 (K=3)", "800/150 (K=5)", "400/80 (K=5)", "400/80+Title(K=5)", "800/150 + Title (K=5)"]
+    x-axis ["800/150 (K=3)", "800/150 (K=5)", "400/80 (K=5)", "400/80+Title(K=5)", "800/150+Title(K=5)"]
     y-axis "MRR" 0.6 --> 1.0
     bar [0.882, 0.897, 0.721, 0.868, 0.912]
 ```
