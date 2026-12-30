@@ -2,6 +2,12 @@
 
 ![Backend Tests](https://github.com/jediluke789/full_stack_RAG_app/actions/workflows/tests.yml/badge.svg)
 
+## Live Demo
+- **Frontend:** [https://full-stack-rag-app-xi.vercel.app](https://full-stack-rag-app-xi.vercel.app)
+- **API Docs (Swagger):** [https://3-147-130-96.sslip.io/docs](https://3-147-130-96.sslip.io/docs)
+
+*(You can use **Continue as Guest** to try the app immediately without creating an account.)*
+
 A multi-tenant Retrieval-Augmented Generation (RAG) web application built with FastAPI, PostgreSQL (`pgvector`), Google Gemini, and React. Users can upload documents, images, or web pages, ask grounded questions with multi-turn chat history, and inspect the exact cited sources behind each answer.
 
 ---
@@ -35,6 +41,7 @@ flowchart LR
 | **AI / Embeddings** | Google Gemini (`google-genai` SDK) |
 | **Frontend** | React, Vite (modularized into `api.js` and `components/`) |
 | **Testing & CI** | Python `unittest` (mocked DB/API), GitHub Actions |
+| **Deployment** | Vercel (frontend), AWS Lightsail + Docker + Caddy (backend & HTTPS), Neon (PostgreSQL) |
 
 ---
 
@@ -68,10 +75,19 @@ flowchart LR
 │       ├── api.js                # API URL, formatting, error normalization
 │       ├── App.jsx               # State management & request handlers
 │       └── components/           # AuthCard, Sidebar, ChatPanel, DocumentsPanel, DocumentModals
-└── requirements.txt
+├── requirements.txt
+├── Dockerfile                    # Container image for the FastAPI backend
+└── .dockerignore                 # Excludes local files, venv, and frontend from build context
 ```
 
 ---
+
+## Deployment
+- **Frontend:** Deployed on **Vercel** from the `frontend/` directory as a Vite production build, configured with `VITE_API_URL` pointing to the HTTPS backend.
+- **Backend:** Containerized with **Docker** (`Dockerfile` and `.dockerignore`) and running on an **AWS Lightsail** Ubuntu 24.04 instance.
+- **Reverse Proxy & HTTPS:** **Caddy** handles automatic TLS certificates and reverse-proxies HTTPS traffic (ports 80/443) to the FastAPI container using `sslip.io` for DNS.
+- **Database:** Hosted on **Neon** (managed PostgreSQL with `pgvector`).
+- **CORS & Security:** Only ports 80 and 443 are exposed publicly (direct container port 8000 is closed in the Lightsail firewall), and `ALLOWED_ORIGINS` restricts API access to the production Vercel origin.
 
 ## Local Setup
 
